@@ -1,0 +1,214 @@
+#!/bin/bash
+
+set -e
+
+PROJECT_NAME=$1
+
+if [ -z "$PROJECT_NAME" ]; then
+  echo "Usage: ./tf-gen.sh <project-name>"
+  exit 1
+fi
+
+echo "🚀 Creating Terraform project: $PROJECT_NAME"
+
+mkdir -p "$PROJECT_NAME"
+cd "$PROJECT_NAME" || exit
+
+# Structure
+mkdir -p modules/{vpc,ec2,s3}
+mkdir -p environments/{dev,prod}
+
+# -----------------------
+# MODULE: VPC
+# -----------------------
+cat <<EOF > modules/vpc/main.tf
+resource "aws_vpc" "this" {
+  cidr_block           = var.cidr_block
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = {
+    Name = var.name
+  }
+}
+EOF
+
+cat <<EOF > modules/vpc/variables.tf
+variable "cidr_block" {
+  description = "CIDR block for VPC"
+}
+variable "name" {
+  description = "Name tag"
+}
+EOF
+
+cat <<EOF > modules/vpc/outputs.tf
+output "vpc_id" {
+  value = aws_vpc.this.id
+}
+EOF
+
+# -----------------------
+# MODULE: EC2
+# -----------------------
+cat <<EOF > modules/ec2/main.tf
+resource "aws_instance" "this" {
+  ami           = var.ami
+  instance_type = var.instance_type
+
+  tags = {
+    Name = var.name
+  }
+}
+EOF
+
+cat <<EOF > modules/ec2/variables.tf
+variable "ami" {
+  description = "AMI ID"
+}
+variable "instance_type" {
+  description = "Instance type"
+}
+variable "name" {
+  description = "Instance name"
+}
+EOF
+
+cat <<EOF > modules/ec2/outputs.tf
+output "instance_id" {
+  value = aws_instance.this.id
+}
+EOF
+
+# -----------------------
+# MODULE: S3
+# -----------------------
+cat <<EOF > modules/s3/main.tf
+resource "aws_s3_bucket" "this" {
+  bucket = var.bucket_name
+
+  tags = {
+    Name = var.bucket_name
+  }
+}
+EOF
+
+cat <<EOF > modules/s3/variables.tf
+variable "bucket_name" {
+  description = "S3 bucket name"
+}
+EOF
+
+cat <<EOF > modules/s3/outputs.tf
+output "bucket_id" {
+  value = aws_s3_bucket.this.id
+}
+EOF
+
+# -----------------------
+# ENV CREATOR FUNCTION
+# -----------------------
+create_env () {
+  ENV=$1
+  CIDR=$2
+
+  mkdir -p environments/$ENV
+
+  cat <<EOF > environments/$ENV/provider.tf
+provider "aws" {
+  region = var.region
+}
+EOF
+
+  cat <<EOF > environments/$ENV/versions.tf
+terraform {
+  required_version = ">= 1.5.0"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
+}
+EOF
+
+  cat <<EOF > environments/$ENV/backend.tf
+terraform {
+  backend "s3" {
+    bucket         = "my-tf-state-bucket"
+    key            = "$ENV/terraform.tfstate"
+    region         = "ap-south-1"
+    dynamodb_table = "terraform-locks"
+  }
+}
+EOF
+
+  cat <<EOF > environments/$ENV/variables.tf
+variable "region" {
+  description = "AWS region"
+}
+EOF
+
+  cat <<EOF > environments/$ENV/terraform.tfvars
+region = "ap-south-1"
+EOF
+
+  cat <<EOF > environments/$ENV/main.tf
+# VPC
+module "vpc" {
+  source     = "../../modules/vpc"
+  cidr_block = "$CIDR"
+  name       = "$ENV-vpc"
+}
+
+# EC2
+module "ec2" {
+  source         = "../../modules/ec2"
+  ami            = "ami-0c55b159cbfafe1f0"
+  instance_type  = "t2.micro"
+  name           = "$ENV-ec2"
+}
+
+# S3
+module "s3" {
+  source      = "../../modules/s3"
+  bucket_name = "$ENV-bucket-12345"
+}
+EOF
+}
+
+# Create environments
+create_env dev "10.0.0.0/16"
+create_env prod "10.1.0.0/16"
+
+# -----------------------
+# .gitignore
+# -----------------------
+cat <<EOF > .gitignore
+.terraform/
+*.tfstate
+*.tfstate.backup
+EOF
+
+# -----------------------
+# README
+# -----------------------
+cat <<EOF > README.md
+# $PROJECT_NAME
+
+## 🚀 Usage
+
+cd environments/dev
+terraform init
+terraform plan
+terraform apply
+
+## 🧠 Notes
+
+- Each environment is self-contained
+- Modules are reusable
+- Backend uses S3 + DynamoDB (create them before use)
+EOF
+
+echo "✅ Terraform boilerplate with samples created!"
